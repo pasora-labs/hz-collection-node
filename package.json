@@ -1,0 +1,28 @@
+{
+  "name": "@akpush/sdk",
+  "version": "0.1.0",
+  "description": "Enviar notificaciones push desde tu backend, con una llave y una línea.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "push",
+    "notifications",
+    "fcm"
+  ],
+  "license": "SEE LICENSE IN LICENSE",
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "@types/node": "^25.0.9"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HAZLING-Labs-Corp/ak-push-sdk.git"
+  }
+}
