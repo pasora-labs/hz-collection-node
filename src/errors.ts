@@ -12,18 +12,33 @@
  */
 
 export type AkPushErrorCode =
-  /** Falta userId, o title/body. Reintentar no cambia nada. */
+  /** Falta userId, o título/cuerpo. Reintentar no cambia nada. */
   | 'MISSING_RECIPIENT'
   | 'MISSING_CONTENT'
-  /** El usuario no está registrado: su aplicación nunca abrió, o nunca inició sesión. */
-  | 'USER_NOT_FOUND'
-  /** Existe, pero ninguno de sus dispositivos puede recibir ahora. */
+  /** La persona no tiene ningún teléfono registrado en este comercio. */
   | 'NO_DEVICES'
-  /** La llave falta, es inválida, o es la que no corresponde. */
+  /** La llave falta o es inválida. */
   | 'UNAUTHORIZED'
+  /**
+   * La llave es válida pero **no tiene el alcance** que esta operación pide.
+   *
+   * Tiene código propio y no se mezcla con UNAUTHORIZED porque el arreglo es
+   * distinto y es el error más fácil de cometer integrando: casi siempre
+   * significa que se puso en el servidor la llave de la aplicación, que puede
+   * registrar teléfonos pero **no puede enviar**. «Revisá tu llave» manda a
+   * buscar en el lugar equivocado; «estás usando la otra» se arregla solo.
+   */
   | 'FORBIDDEN'
-  /** El servicio no está disponible. Es transitorio: reintentar tiene sentido. */
-  | 'DELIVERY_UNAVAILABLE'
+  /**
+   * El comercio no está en condiciones de enviar: sin cuenta de Firebase, o con
+   * una credencial que es de otro proyecto.
+   *
+   * Es distinto de UNAUTHORIZED —la llave está bien— y de NO_DEVICES —la persona
+   * está bien—: lo que falta es configuración del comercio, y el `message` dice
+   * cuál. Reintentar no ayuda hasta que alguien la corrija.
+   */
+  | 'CONFIG'
+  /** El servicio no está disponible. Transitorio: reintentar tiene sentido. */
   | 'SERVICE_UNAVAILABLE'
   /** No hubo respuesta: red, DNS, tiempo agotado. También transitorio. */
   | 'NETWORK'
@@ -32,7 +47,6 @@ export type AkPushErrorCode =
 
 /** Los únicos códigos que mejoran esperando. El resto, reintentar es ruido. */
 const REINTENTABLES: ReadonlySet<AkPushErrorCode> = new Set<AkPushErrorCode>([
-  'DELIVERY_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
   'NETWORK'
 ]);
@@ -40,14 +54,12 @@ const REINTENTABLES: ReadonlySet<AkPushErrorCode> = new Set<AkPushErrorCode>([
 export class AkPushError extends Error {
   readonly code: AkPushErrorCode;
   readonly status?: number;
-  readonly details?: string;
 
-  constructor(code: AkPushErrorCode, message: string, opts: { status?: number; details?: string } = {}) {
+  constructor(code: AkPushErrorCode, message: string, opts: { status?: number } = {}) {
     super(message);
     this.name = 'AkPushError';
     this.code = code;
     this.status = opts.status;
-    this.details = opts.details;
   }
 
   /**
@@ -60,23 +72,49 @@ export class AkPushError extends Error {
   }
 }
 
-/** Traduce el estado HTTP y el código del servidor a un error de este catálogo. */
+/**
+ * Traduce la respuesta del servicio a un error de este catálogo.
+ *
+ * El servicio contesta `{ ok:false, error?, message }`. El campo `error` viene
+ * en los rechazos de credencial; en los demás sólo hay `message`, y el estado
+ * HTTP es lo que discrimina.
+ */
 export function errorDesdeRespuesta(status: number, cuerpo: any): AkPushError {
-  const details = typeof cuerpo?.details === 'string' ? cuerpo.details : undefined;
-  const mensaje = typeof cuerpo?.error === 'string' ? cuerpo.error : `Error ${status}`;
+  const mensaje =
+    (typeof cuerpo?.message === 'string' && cuerpo.message) ||
+    (typeof cuerpo?.error === 'string' && cuerpo.error) ||
+    `Error ${status}`;
 
-  // El servidor manda su propio código cuando el caso lo amerita; se respeta.
-  const delServidor = cuerpo?.code as AkPushErrorCode | undefined;
-  if (delServidor) {
-    return new AkPushError(delServidor, mensaje, { status, details });
+  if (status === 401) {
+    return new AkPushError('UNAUTHORIZED', mensaje, { status });
   }
 
-  const porEstado: Record<number, AkPushErrorCode> = {
-    401: 'UNAUTHORIZED',
-    403: 'FORBIDDEN',
-    404: 'USER_NOT_FOUND',
-    503: 'SERVICE_UNAVAILABLE'
-  };
+  if (status === 403) {
+    return new AkPushError(
+      'FORBIDDEN',
+      `${mensaje} Para enviar hace falta la llave con alcance push:send, no la de la aplicación.`,
+      { status }
+    );
+  }
 
-  return new AkPushError(porEstado[status] ?? 'UNKNOWN', mensaje, { status, details });
+  // El único 404 de este camino es «esa persona no registró ningún teléfono».
+  if (status === 404) {
+    return new AkPushError('NO_DEVICES', mensaje, { status });
+  }
+
+  // 400 cubre dos cosas: falta un campo del pedido, o el comercio no está en
+  // condiciones de enviar. Se separan porque una la arregla quien llama y la
+  // otra no.
+  if (status === 400) {
+    if (/falta userid/i.test(mensaje)) {
+      return new AkPushError('MISSING_RECIPIENT', mensaje, { status });
+    }
+    return new AkPushError('CONFIG', mensaje, { status });
+  }
+
+  if (status === 503 || status === 502) {
+    return new AkPushError('SERVICE_UNAVAILABLE', mensaje, { status });
+  }
+
+  return new AkPushError('UNKNOWN', mensaje, { status });
 }

@@ -2,12 +2,13 @@ import { AkPushError, errorDesdeRespuesta } from './errors';
 
 export interface AkPushOptions {
   /**
-   * La llave secreta del comercio (`akp_sec_…`). Va SOLO en tu servidor.
+   * La llave del comercio, con alcance `push:send`. Va SOLO en tu servidor.
    *
    * No la pongas nunca en una aplicación móvil ni en una página web: lo que va
    * dentro de una aplicación lo puede leer cualquiera que la descomprima, y con
    * esta llave se pueden enviar avisos a todos tus clientes. La aplicación usa
-   * otra llave distinta (`akp_pub_…`), que no puede enviar.
+   * otra llave distinta, con alcance `devices:write`, que **no puede enviar** —
+   * y eso no es una recomendación: el servicio lo hace cumplir con un 403.
    */
   apiKey: string;
   /** Dónde vive el servicio. Por defecto, el nuestro. */
@@ -31,13 +32,21 @@ export interface SendInput {
    * `{ monto: 1500 }` haría fallar el mensaje entero.
    */
   data?: Record<string, unknown>;
+  /** Imagen del aviso. */
   imageUrl?: string;
+  /** Enlace que abre el aviso al tocarlo. */
+  url?: string;
+  /** Qué clase de enlace es, para que la aplicación sepa cómo abrirlo. */
+  urlType?: string;
+  /** Código de este envío, para poder cruzarlo con tu propio sistema. */
+  eventCode?: string;
   /**
    * Clave para que un reintento tuyo no mande el aviso dos veces.
    *
-   * Si repetís una clave ya usada, te devolvemos el resultado de aquella vez en
-   * lugar de enviar de nuevo. Usá algo que identifique al aviso, no al azar:
-   * por ejemplo `cuota-vence-{idCuota}`.
+   * ⚠️ **El servicio todavía no la hace cumplir.** Viaja en la firma desde la
+   * primera versión para que activarla más adelante no rompa a quien ya integró,
+   * pero hoy dos llamadas con la misma clave mandan dos avisos. Hasta que se
+   * implemente, la deduplicación es tuya.
    */
   idempotencyKey?: string;
 }
@@ -46,17 +55,14 @@ export interface SendResult {
   /** Identificador del envío. Con esto se consulta después qué pasó. */
   id: string;
   /**
-   * Siempre `'accepted'`.
+   * Siempre `'aceptado'`.
    *
-   * Quiere decir que el aviso quedó aceptado para entrega, no que ya llegó a un
-   * teléfono. La entrega depende de la red del destinatario y puede tardar. El
-   * detalle se consulta por `id`.
+   * Quiere decir que el aviso quedó aceptado para entrega, **no que llegó a un
+   * teléfono**. Son dos cosas distintas, y entre una y otra están la red del
+   * destinatario, su batería y su modo de ahorro. El detalle se consulta por
+   * `id` en el historial.
    */
-  status: 'accepted';
-  /** A cuántos dispositivos de esa persona se dirigió. */
-  devices?: number;
-  /** `true` si esta llamada repitió una clave de idempotencia y no se reenvió. */
-  duplicate?: boolean;
+  estado: 'aceptado';
 }
 
 const BASE_POR_DEFECTO = 'https://api-push.creditotal.online';
@@ -71,17 +77,6 @@ export class AkPush {
     if (!options?.apiKey) {
       throw new AkPushError('UNAUTHORIZED', 'Falta la llave (apiKey)');
     }
-
-    // Se avisa fuerte y temprano, porque el síntoma de equivocarse es un 403 en
-    // producción y la causa —haber copiado la llave de la aplicación en vez de
-    // la del servidor— no se deduce de ese 403.
-    if (options.apiKey.startsWith('akp_pub_')) {
-      throw new AkPushError(
-        'FORBIDDEN',
-        'Estás usando la llave pública. Esa es la de tu aplicación y no puede enviar; acá va la secreta (akp_sec_…), que vive solo en tu servidor.'
-      );
-    }
-
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? BASE_POR_DEFECTO).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? 10_000;
@@ -105,15 +100,18 @@ export class AkPush {
 
     const cuerpo = {
       userId: input.userId,
-      title: input.title,
-      body: input.body,
-      ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
-      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-      data: normalizarDatos(input.data)
+      titulo: input.title,
+      cuerpo: input.body,
+      datos: normalizarDatos(input.data),
+      ...(input.imageUrl ? { imagen: input.imageUrl } : {}),
+      ...(input.url ? { url: input.url } : {}),
+      ...(input.urlType ? { tipoDeUrl: input.urlType } : {}),
+      ...(input.eventCode ? { codigoDeEvento: input.eventCode } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {})
     };
 
-    const respuesta = await this.pedirConReintentos('/v1/messages', cuerpo);
-    return respuesta.data as SendResult;
+    const respuesta = await this.pedirConReintentos('/api/v1/enviar', cuerpo);
+    return { id: respuesta.id, estado: respuesta.estado };
   }
 
   /**
@@ -151,14 +149,17 @@ export class AkPush {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-akpush-key': this.apiKey
+          authorization: `Bearer ${this.apiKey}`
         },
         body: JSON.stringify(cuerpo),
         signal: control.signal
       });
     } catch (e: any) {
       // Sin respuesta: red, DNS o tiempo agotado. Es transitorio por definición.
-      throw new AkPushError('NETWORK', e?.name === 'AbortError' ? 'Se agotó el tiempo de espera' : 'No se pudo contactar el servicio');
+      throw new AkPushError(
+        'NETWORK',
+        e?.name === 'AbortError' ? 'Se agotó el tiempo de espera' : 'No se pudo contactar el servicio'
+      );
     } finally {
       clearTimeout(corte);
     }
@@ -173,7 +174,7 @@ export class AkPush {
       });
     }
 
-    if (!respuesta.ok || json?.success === false) {
+    if (!respuesta.ok || json?.ok === false) {
       throw errorDesdeRespuesta(respuesta.status, json);
     }
 
@@ -185,8 +186,8 @@ export class AkPush {
  * Convierte el `data` a texto antes de que salga de esta máquina.
  *
  * El transporte solo acepta texto, y quien integra va a escribir
- * `{ monto: 1500 }` — es lo natural. El servidor también normaliza, pero
- * hacerlo acá significa que ese error no llega ni a cruzar la red.
+ * `{ monto: 1500 }` — es lo natural. Sin esta conversión el mensaje entero
+ * falla, no ese campo.
  */
 function normalizarDatos(entrada?: Record<string, unknown>): Record<string, string> {
   const salida: Record<string, string> = {};
