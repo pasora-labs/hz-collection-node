@@ -43,7 +43,8 @@ salir a la red.
 
 | campo | | |
 |---|---|---|
-| `userId` | obligatorio | el mismo identificador con el que tu app se registró |
+| `userId` | **uno de los dos** | el mismo identificador con el que tu app se registró |
+| `cedula` | **uno de los dos** | la cédula. Es lo que conoce un sistema que no es del comercio y no tiene por qué saber el identificador interno. La respuesta te devuelve el `userId` al que se resolvió: guardalo y la próxima te ahorrás la traducción |
 | `title` · `body` | obligatorios | lo que se ve en el teléfono |
 | `data` | opcional | lo que tu app lee. Números, booleanos y objetos van bien |
 | `imageUrl` | opcional | |

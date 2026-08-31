@@ -17,6 +17,16 @@ export type AkPushErrorCode =
   | 'MISSING_CONTENT'
   /** La persona no tiene ningún teléfono registrado en este comercio. */
   | 'NO_DEVICES'
+  /**
+   * El comercio que declaraste no es el de la llave.
+   *
+   * Tiene código propio porque es el error de configuración más caro que se puede
+   * cometer, y el único que **sin esto no fallaría**: pegar la llave de otro comercio.
+   * Sin la comprobación, el aviso sale y le llega a los clientes equivocados; se
+   * descubre cuando alguien se queja. Acá falla en la primera llamada y dice cuál es
+   * cuál. Reintentar no sirve: hay que corregir la llave o el comercio declarado.
+   */
+  | 'COMERCIO_MISMATCH'
   /** La llave falta o es inválida. */
   | 'UNAUTHORIZED'
   /**
@@ -97,6 +107,11 @@ export function errorDesdeRespuesta(status: number, cuerpo: any): AkPushError {
     );
   }
 
+  // El comercio declarado no coincide con el de la llave. No se envió nada.
+  if (status === 409) {
+    return new AkPushError('COMERCIO_MISMATCH', mensaje, { status });
+  }
+
   // El único 404 de este camino es «esa persona no registró ningún teléfono».
   if (status === 404) {
     return new AkPushError('NO_DEVICES', mensaje, { status });
@@ -106,7 +121,7 @@ export function errorDesdeRespuesta(status: number, cuerpo: any): AkPushError {
   // condiciones de enviar. Se separan porque una la arregla quien llama y la
   // otra no.
   if (status === 400) {
-    if (/falta userid/i.test(mensaje)) {
+    if (/falta userid/i.test(mensaje) || /falta a qui[eé]n/i.test(mensaje)) {
       return new AkPushError('MISSING_RECIPIENT', mensaje, { status });
     }
     return new AkPushError('CONFIG', mensaje, { status });

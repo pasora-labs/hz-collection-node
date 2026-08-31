@@ -101,3 +101,63 @@ test('una respuesta ilegible no se confunde con un éxito', async () => {
     await assert.rejects(() => nuevo().send({ userId: 'u1', title: 'a', body: 'b' }), /no se pudo leer/);
   } finally { s.restaurar(); }
 });
+
+// ─── Enviar por cédula, agregado el 2026-08-30 ──────────────────────────────────
+
+test('se puede enviar por cédula, sin conocer el identificador interno', async () => {
+  // Es el caso de un sistema que no es del comercio: tiene la cédula y no tiene por qué
+  // conocer cómo el comercio llama a esa persona por dentro.
+  const s = servidor([{ status: 200, body: { ok: true, id: '6a94', estado: 'aceptado', userId: 'cliente-77' } }]);
+  const r = await nuevo().send({ cedula: 'V-12345678', title: 'T', body: 'B' });
+  assert.equal(s.llamadas[0].cuerpo.cedula, 'V-12345678');
+  assert.ok(!('userId' in s.llamadas[0].cuerpo), 'no manda un userId vacío que el servicio tenga que ignorar');
+  // El userId resuelto vuelve, y es lo que conviene guardar para ahorrarse la traducción.
+  assert.equal(r.userId, 'cliente-77');
+  s.restaurar();
+});
+
+test('faltar los DOS destinatarios avisa que con uno alcanza', async () => {
+  // El mensaje viejo decía «Falta userId», que manda a buscar un dato que quizás no se
+  // tiene, sin decir que hay otro camino. Este error se lee en una consola de madrugada.
+  await assert.rejects(
+    () => nuevo().send({ title: 'T', body: 'B' }),
+    (e) => e.code === 'MISSING_RECIPIENT' && /cedula/i.test(e.message) && /alcanza/i.test(e.message)
+  );
+});
+
+test('mandar sólo la cédula alcanza: no exige además el userId', async () => {
+  const s = servidor([ACEPTADO]);
+  await assert.doesNotReject(() => nuevo().send({ cedula: 'V-1', title: 'T', body: 'B' }));
+  s.restaurar();
+});
+
+test('el repetido se distingue de un envío nuevo', async () => {
+  // Cuando la cola del integrador reintenta con la misma clave, el servicio devuelve el
+  // envío original. Que eso NO se note sería peor que no tener idempotencia: quien llama
+  // creería que mandó dos y no sabría cuál miró.
+  const s = servidor([{ status: 200, body: { ok: true, id: '6a94', estado: 'aceptado', repetido: true } }]);
+  const r = await nuevo().send({ userId: 'u1', title: 'T', body: 'B', idempotencyKey: 'k1' });
+  assert.equal(r.repetido, true);
+  assert.equal(r.id, '6a94', 'el id es el del envío original, no uno nuevo');
+  s.restaurar();
+});
+
+test('un envío normal NO viene marcado como repetido', async () => {
+  const s = servidor([ACEPTADO]);
+  const r = await nuevo().send({ userId: 'u1', title: 'T', body: 'B' });
+  assert.equal(r.repetido, undefined);
+  s.restaurar();
+});
+
+test('el comercio equivocado tiene código propio y no se reintenta', async () => {
+  // Es el error de configuración más caro: pegar la llave de otro comercio. Sin esta
+  // comprobación no fallaría —el aviso sale y le llega a los clientes equivocados—.
+  // Reintentar no lo arregla: hay que corregir la llave o el comercio declarado.
+  const s = servidor([{ status: 409, body: { ok: false, message: 'La llave que estás usando es del comercio "a", pero declaraste "b".' } }]);
+  await assert.rejects(
+    () => nuevo().send({ userId: 'u1', title: 'T', body: 'B' }),
+    (e) => e.code === 'COMERCIO_MISMATCH' && e.retryable === false
+  );
+  assert.equal(s.llamadas.length, 1, 'no reintenta: esperar no lo arregla');
+  s.restaurar();
+});

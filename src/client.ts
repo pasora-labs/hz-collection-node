@@ -11,6 +11,14 @@ export interface AkPushOptions {
    * y eso no es una recomendación: el servicio lo hace cumplir con un 403.
    */
   apiKey: string;
+  /**
+   * El comercio que este backend DICE ser.
+   *
+   * No es lo que da acceso —eso es la llave— y por eso no es secreto. Sirve para
+   * que **una llave mal pegada falle en el arranque** en vez de mandarle avisos
+   * a los clientes de otro comercio.
+   */
+  comercio?: string;
   /** Dónde vive el servicio. Por defecto, el nuestro. */
   baseUrl?: string;
   /** Milisegundos antes de darse por vencido con una petición. */
@@ -20,8 +28,22 @@ export interface AkPushOptions {
 }
 
 export interface SendInput {
-  /** A quién. Es el mismo identificador con el que tu aplicación se registró. */
-  userId: string;
+  /**
+   * A quién, por el identificador con el que tu aplicación lo registró.
+   *
+   * Con `userId` o con `cedula` alcanza: hace falta uno de los dos, no los dos.
+   */
+  userId?: string;
+  /**
+   * A quién, por su cédula.
+   *
+   * Es lo que conoce un sistema que no es del comercio: la plataforma de notificaciones
+   * tiene la cédula y no tiene por qué conocer el identificador interno del comercio.
+   *
+   * Cuando enviás así, el resultado trae el `userId` al que se resolvió. Guardalo: la
+   * próxima vez podés mandarlo directo y te ahorrás la traducción.
+   */
+  cedula?: string;
   title: string;
   body: string;
   /**
@@ -63,12 +85,26 @@ export interface SendResult {
    * `id` en el historial.
    */
   estado: 'aceptado';
+  /**
+   * A quién se le mandó, cuando enviaste por `cedula`.
+   *
+   * Guardalo: la próxima vez mandás `userId` directo y te ahorrás la traducción.
+   */
+  userId?: string;
+  /**
+   * `true` cuando este pedido YA se había atendido: mandaste la misma `idempotencyKey`
+   * y no se envió de nuevo. El `id` es el del envío original.
+   *
+   * No es un error. Es exactamente lo que hace falta que pase cuando tu cola reintenta.
+   */
+  repetido?: true;
 }
 
 const BASE_POR_DEFECTO = 'https://api-push.creditotal.online';
 
 export class AkPush {
   private readonly apiKey: string;
+  private readonly comercio?: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -78,6 +114,7 @@ export class AkPush {
       throw new AkPushError('UNAUTHORIZED', 'Falta la llave (apiKey)');
     }
     this.apiKey = options.apiKey;
+    this.comercio = options.comercio;
     this.baseUrl = (options.baseUrl ?? BASE_POR_DEFECTO).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxRetries = options.maxRetries ?? 2;
@@ -91,15 +128,22 @@ export class AkPush {
    * ya se reintentaron internamente antes de llegar acá.
    */
   async send(input: SendInput): Promise<SendResult> {
-    if (!input?.userId) {
-      throw new AkPushError('MISSING_RECIPIENT', 'Falta userId');
+    // Uno de los dos, no los dos. El mensaje lo dice completo porque este error se lee
+    // en una consola a las tres de la mañana: «Falta userId» mandaba a buscar un dato
+    // que quizás no se tiene, sin decir que había otro camino.
+    if (!input?.userId && !input?.cedula) {
+      throw new AkPushError(
+        'MISSING_RECIPIENT',
+        'Falta a quién enviarle: mandá userId (el identificador con el que se registró) o cedula. Con uno alcanza.'
+      );
     }
     if (!input.title || !input.body) {
       throw new AkPushError('MISSING_CONTENT', 'Faltan title y body');
     }
 
     const cuerpo = {
-      userId: input.userId,
+      ...(input.userId ? { userId: input.userId } : {}),
+      ...(input.cedula ? { cedula: input.cedula } : {}),
       titulo: input.title,
       cuerpo: input.body,
       datos: normalizarDatos(input.data),
@@ -111,7 +155,14 @@ export class AkPush {
     };
 
     const respuesta = await this.pedirConReintentos('/api/v1/enviar', cuerpo);
-    return { id: respuesta.id, estado: respuesta.estado };
+    return {
+      id: respuesta.id,
+      estado: respuesta.estado,
+      // Sólo vienen cuando se envió por cédula. `userId` es el que conviene guardar;
+      // `repetido` avisa que este pedido ya se había atendido y no se mandó de nuevo.
+      ...(respuesta.userId ? { userId: respuesta.userId } : {}),
+      ...(respuesta.repetido ? { repetido: true as const } : {})
+    };
   }
 
   /**
@@ -149,7 +200,8 @@ export class AkPush {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${this.apiKey}`
+          authorization: `Bearer ${this.apiKey}`,
+          ...(this.comercio ? { 'x-comercio': this.comercio } : {})
         },
         body: JSON.stringify(cuerpo),
         signal: control.signal
