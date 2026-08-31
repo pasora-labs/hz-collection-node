@@ -11,14 +11,6 @@ export interface AkPushOptions {
    * y eso no es una recomendación: el servicio lo hace cumplir con un 403.
    */
   apiKey: string;
-  /**
-   * El comercio que este backend DICE ser.
-   *
-   * No es lo que da acceso —eso es la llave— y por eso no es secreto. Sirve para
-   * que **una llave mal pegada falle en el arranque** en vez de mandarle avisos
-   * a los clientes de otro comercio.
-   */
-  comercio?: string;
   /** Dónde vive el servicio. Por defecto, el nuestro. */
   baseUrl?: string;
   /** Milisegundos antes de darse por vencido con una petición. */
@@ -104,7 +96,6 @@ const BASE_POR_DEFECTO = 'https://api-push.creditotal.online';
 
 export class AkPush {
   private readonly apiKey: string;
-  private readonly comercio?: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -114,7 +105,6 @@ export class AkPush {
       throw new AkPushError('UNAUTHORIZED', 'Falta la llave (apiKey)');
     }
     this.apiKey = options.apiKey;
-    this.comercio = options.comercio;
     this.baseUrl = (options.baseUrl ?? BASE_POR_DEFECTO).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxRetries = options.maxRetries ?? 2;
@@ -200,8 +190,8 @@ export class AkPush {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${this.apiKey}`,
-          ...(this.comercio ? { 'x-comercio': this.comercio } : {})
+          // El comercio no se declara: sale de la llave, del lado del servicio.
+          authorization: `Bearer ${this.apiKey}`
         },
         body: JSON.stringify(cuerpo),
         signal: control.signal
